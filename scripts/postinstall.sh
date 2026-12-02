@@ -33,6 +33,32 @@ else
     echo "ggml-vulkan already present."
 fi
 
+# Android API 24 libvulkan.so lacks vkGetPhysicalDeviceFeatures2 (added in API 29 / Vulkan 1.1).
+# Route it through VULKAN_HPP_DEFAULT_DISPATCHER so dynamic dispatch works at runtime on API 24+.
+GGML_VK_CPP="$GGML_SRC_DIR/ggml-vulkan/ggml-vulkan.cpp"
+if [ -f "$GGML_VK_CPP" ] && ! grep -q "ggml_vk_get_physical_device_features2" "$GGML_VK_CPP"; then
+    node -e '
+      const fs = require("fs");
+      const p = process.argv[1];
+      let src = fs.readFileSync(p, "utf8");
+      const helper = `
+static inline void ggml_vk_get_physical_device_features2(VkPhysicalDevice dev, VkPhysicalDeviceFeatures2 * pFeatures) {
+    if (VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFeatures2) {
+        VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFeatures2(dev, pFeatures);
+    } else if (VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFeatures2KHR) {
+        VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFeatures2KHR(dev, pFeatures);
+    } else {
+        vkGetPhysicalDeviceFeatures(dev, &pFeatures->features);
+    }
+}
+`;
+      src = src.replace("#include \"ggml-vulkan-common.h\"", "#include \"ggml-vulkan-common.h\"\n" + helper);
+      src = src.replace(/vkGetPhysicalDeviceFeatures2\(/g, "ggml_vk_get_physical_device_features2(");
+      fs.writeFileSync(p, src, "utf8");
+    ' "$GGML_VK_CPP"
+    echo "Patched ggml-vulkan.cpp for Android API 24 dynamic vkGetPhysicalDeviceFeatures2 dispatch."
+fi
+
 # Stage matched Khronos Vulkan C/C++ headers and SPIR-V headers for Android NDK cross-compilation
 VULKAN_HEADERS_DIR="$THIRD_PARTY_DIR/vulkan-headers"
 if [ ! -f "$VULKAN_HEADERS_DIR/include/vulkan/vulkan.hpp" ] || [ ! -f "$VULKAN_HEADERS_DIR/include/spirv/unified1/spirv.hpp" ]; then
