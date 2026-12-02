@@ -1,5 +1,352 @@
+diff --git a/node_modules/llama.rn/android/build.gradle b/node_modules/llama.rn/android/build.gradle
+index 974aa85..4253bc4 100644
+--- a/node_modules/llama.rn/android/build.gradle
++++ b/node_modules/llama.rn/android/build.gradle
+@@ -139,6 +139,8 @@ android {
+     targetSdkVersion getExtOrIntegerDefault("targetSdkVersion")
+     buildConfigField "boolean", "IS_NEW_ARCHITECTURE_ENABLED", isNewArchitectureEnabled().toString()
+     def rnllamaBuildFromSourceFlag = isRNLlamaBuildFromSource ? "ON" : "OFF"
++    def rnllamaEnableVulkanFlag = (project.findProperty("rnllamaEnableVulkan") ?: System.getenv("RNLLAMA_ENABLE_VULKAN") ?: "true").toString() == "true" ? "ON" : "OFF"
++    def rnllamaEnableKleidiAIFlag = (project.findProperty("rnllamaEnableKleidiAI") ?: System.getenv("RNLLAMA_ENABLE_KLEIDIAI") ?: "true").toString() == "true" ? "ON" : "OFF"
+     def homeDir = System.getProperty("user.home")
+     def hexagonSdkRoot = System.getenv('HEXAGON_SDK_ROOT') ?: "${homeDir}/.hexagon-sdk/6.7.0.0"
+     def hexagonToolsRoot = System.getenv('HEXAGON_TOOLS_ROOT') ?: "${homeDir}/.hexagon-sdk/6.7.0.0/tools/HEXAGON_Tools/21.0.04"
+@@ -146,6 +148,8 @@ android {
+     def cmakeArgs = [
+       "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
+       "-DRNLLAMA_BUILD_FROM_SOURCE=${rnllamaBuildFromSourceFlag}",
++      "-DGGML_VULKAN=${rnllamaEnableVulkanFlag}",
++      "-DGGML_CPU_KLEIDIAI=${rnllamaEnableKleidiAIFlag}",
+       "-DANDROID_STL=c++_shared",
+       "-DREACT_NATIVE_MINOR_VERSION=${REACT_NATIVE_MINOR_VERSION}"
+     ]
+diff --git a/node_modules/llama.rn/android/src/main/CMakeLists.txt b/node_modules/llama.rn/android/src/main/CMakeLists.txt
+index f3178fd..915dbea 100644
+--- a/node_modules/llama.rn/android/src/main/CMakeLists.txt
++++ b/node_modules/llama.rn/android/src/main/CMakeLists.txt
+@@ -21,6 +21,17 @@ find_library(LOG_LIB log)
+ 
+ # If building from source, include the rnllama library build
+ option(RNLLAMA_BUILD_FROM_SOURCE "Build rnllama libraries from source" OFF)
++option(GGML_VULKAN "Enable Vulkan GPU backend" OFF)
++option(GGML_CPU_KLEIDIAI "Enable KleidiAI ARM CPU kernels" OFF)
++
++include(CheckCXXCompilerFlag)
++set(RNLLAMA_ARMV9_FLAGS "-march=armv9-a+i8mm+dotprod+fp16")
++if (ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a")
++    check_cxx_compiler_flag("-mcpu=cortex-a725" RNLLAMA_HAS_MCPU_CORTEX_A725)
++    if (RNLLAMA_HAS_MCPU_CORTEX_A725)
++        set(RNLLAMA_ARMV9_FLAGS "-march=armv9-a+i8mm+dotprod+fp16;-mcpu=cortex-a725")
++    endif()
++endif()
+ 
+ if (RNLLAMA_BUILD_FROM_SOURCE)
+     message(STATUS "Building rnllama libraries from source")
+@@ -63,6 +74,12 @@ function(build_rnllama_jni jni_name rnllama_name arch cpu_flags)
+         set(ENABLE_HEXAGON ON)
+     endif ()
+ 
++    set(ENABLE_VULKAN OFF)
++    if (GGML_VULKAN AND ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a" AND
++        (${rnllama_name} MATCHES ".*_vulkan$" OR ${rnllama_name} STREQUAL "rnllama_v8_2_dotprod_i8mm"))
++        set(ENABLE_VULKAN ON)
++    endif ()
++
+     # Create the shared library with JNI wrapper
+     add_library(
+         ${jni_name}
+@@ -134,6 +151,10 @@ function(build_rnllama_jni jni_name rnllama_name arch cpu_flags)
+         target_compile_options(${jni_name} PRIVATE -DGGML_USE_HEXAGON)
+     endif()
+ 
++    if (ENABLE_VULKAN)
++        target_compile_options(${jni_name} PRIVATE -DGGML_USE_VULKAN)
++    endif()
++
+ 
+     # Optimize JNI wrapper
+     target_compile_options(${jni_name} PRIVATE -O3 -DNDEBUG)
+@@ -158,6 +179,7 @@ if (ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a")
+     build_rnllama_jni("rnllama_jni_v8_2_i8mm" "rnllama_v8_2_i8mm" "arm" "-march=armv8.2-a+i8mm")
+     build_rnllama_jni("rnllama_jni_v8_2_dotprod_i8mm" "rnllama_v8_2_dotprod_i8mm" "arm" "-march=armv8.2-a+dotprod+i8mm")
+     build_rnllama_jni("rnllama_jni_v8_2_dotprod_i8mm_hexagon_opencl" "rnllama_v8_2_dotprod_i8mm_hexagon_opencl" "arm" "-march=armv8.2-a+dotprod+i8mm")
++    build_rnllama_jni("rnllama_jni_v9_vulkan" "rnllama_v9_vulkan" "arm" "${RNLLAMA_ARMV9_FLAGS}")
+ 
+     # https://github.com/ggerganov/llama.cpp/blob/master/docs/android.md#cross-compile-using-android-ndk
+     # llama.cpp will deal with the cpu features
+diff --git a/node_modules/llama.rn/android/src/main/cmake/rnllama-kleidiai.cmake b/node_modules/llama.rn/android/src/main/cmake/rnllama-kleidiai.cmake
+new file mode 100644
+index 0000000..99770cc
+--- /dev/null
++++ b/node_modules/llama.rn/android/src/main/cmake/rnllama-kleidiai.cmake
+@@ -0,0 +1,43 @@
++# KleidiAI ARM CPU kernel integration for llama.rn Android builds.
++include_guard(GLOBAL)
++
++set(KLEIDIAI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
++set(KLEIDIAI_BUILD_BENCHMARK OFF CACHE BOOL "" FORCE)
++set(BUILD_SHARED_LIBS OFF)
++set(CMAKE_SKIP_INSTALL_RULES TRUE)
++
++set(_kleidiai_local_dir "${RNLLAMA_ROOT_DIR}/third_party/kleidiai")
++if (EXISTS "${_kleidiai_local_dir}/CMakeLists.txt")
++    message(STATUS "rnllama-kleidiai: using local sources at ${_kleidiai_local_dir}")
++    set(KLEIDIAI_SRC "${_kleidiai_local_dir}")
++    set(KLEIDIAI_BIN "${CMAKE_CURRENT_BINARY_DIR}/kleidiai-build")
++    add_subdirectory("${KLEIDIAI_SRC}" "${KLEIDIAI_BIN}" EXCLUDE_FROM_ALL)
++else()
++    message(STATUS "rnllama-kleidiai: fetching KleidiAI v1.32.0 via FetchContent")
++    include(FetchContent)
++    set(KLEIDIAI_COMMIT_TAG "v1.32.0")
++    FetchContent_Declare(kleidiai
++        URL "https://github.com/ARM-software/kleidiai/releases/download/${KLEIDIAI_COMMIT_TAG}/kleidiai-${KLEIDIAI_COMMIT_TAG}-src.tar.gz"
++        URL_HASH MD5=05f1953428ffe8e8c7f585dc6d508887
++    )
++    FetchContent_GetProperties(kleidiai
++        SOURCE_DIR KLEIDIAI_SRC
++        BINARY_DIR KLEIDIAI_BIN
++        POPULATED KLEIDIAI_POPULATED
++    )
++    if (NOT KLEIDIAI_POPULATED)
++        FetchContent_Populate(kleidiai)
++        FetchContent_GetProperties(kleidiai
++            SOURCE_DIR KLEIDIAI_SRC
++            BINARY_DIR KLEIDIAI_BIN
++        )
++    endif()
++    add_subdirectory("${KLEIDIAI_SRC}" "${KLEIDIAI_BIN}" EXCLUDE_FROM_ALL)
++endif()
++
++if (NOT TARGET kleidiai)
++    message(FATAL_ERROR "KleidiAI target was not created")
++endif()
++
++set_target_properties(kleidiai PROPERTIES POSITION_INDEPENDENT_CODE ON)
++target_compile_options(kleidiai PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error>)
+diff --git a/node_modules/llama.rn/android/src/main/cmake/rnllama-vulkan.cmake b/node_modules/llama.rn/android/src/main/cmake/rnllama-vulkan.cmake
+new file mode 100644
+index 0000000..a912818
+--- /dev/null
++++ b/node_modules/llama.rn/android/src/main/cmake/rnllama-vulkan.cmake
+@@ -0,0 +1,216 @@
++# Vulkan backend build integration for llama.rn Android builds.
++include_guard(GLOBAL)
++
++set(GGML_VULKAN_DIR "${RNLLAMA_LLAMA_CPP_DIR}/ggml/src/ggml-vulkan")
++if (NOT EXISTS "${GGML_VULKAN_DIR}/ggml-vulkan.cpp")
++    message(FATAL_ERROR "ggml-vulkan sources not found at ${GGML_VULKAN_DIR}. Run scripts/postinstall.sh to restore ggml-vulkan.")
++endif()
++
++set(RNLLAMA_VULKAN_HEADERS_DIR "${RNLLAMA_ROOT_DIR}/third_party/vulkan-headers/include")
++if (NOT EXISTS "${RNLLAMA_VULKAN_HEADERS_DIR}/vulkan/vulkan.hpp")
++    message(FATAL_ERROR "Vulkan C++ headers not found at ${RNLLAMA_VULKAN_HEADERS_DIR}/vulkan/vulkan.hpp")
++endif()
++if (NOT EXISTS "${RNLLAMA_VULKAN_HEADERS_DIR}/spirv/unified1/spirv.hpp")
++    message(FATAL_ERROR "SPIR-V headers not found at ${RNLLAMA_VULKAN_HEADERS_DIR}/spirv/unified1/spirv.hpp")
++endif()
++
++find_program(VULKAN_GLSLC_EXECUTABLE NAMES glslc
++    HINTS
++        "$ENV{VULKAN_SDK}/bin"
++        "${ANDROID_NDK}/shader-tools/linux-x86_64"
++        "${ANDROID_NDK}/shader-tools/windows-x86_64"
++        "/usr/bin"
++    NO_CMAKE_FIND_ROOT_PATH
++    REQUIRED
++)
++message(STATUS "rnllama-vulkan: using glslc at ${VULKAN_GLSLC_EXECUTABLE}")
++
++find_library(RNLLAMA_VULKAN_LIB vulkan REQUIRED)
++
++if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
++    find_program(HOST_C_COMPILER NAMES cl gcc clang NO_CMAKE_FIND_ROOT_PATH)
++    find_program(HOST_CXX_COMPILER NAMES cl g++ clang++ NO_CMAKE_FIND_ROOT_PATH)
++else()
++    find_program(HOST_C_COMPILER NAMES gcc clang NO_CMAKE_FIND_ROOT_PATH)
++    find_program(HOST_CXX_COMPILER NAMES g++ clang++ NO_CMAKE_FIND_ROOT_PATH)
++endif()
++if (NOT HOST_C_COMPILER OR NOT HOST_CXX_COMPILER)
++    message(FATAL_ERROR "Host C/C++ compiler not found for building vulkan-shaders-gen")
++endif()
++message(STATUS "rnllama-vulkan: host compiler ${HOST_C_COMPILER} / ${HOST_CXX_COMPILER}")
++
++set(VULKAN_SHADER_GEN_CMAKE_ARGS "")
++set(_ggml_vk_shader_defs "")
++
++function(rnllama_test_vulkan_shader_ext EXTENSION_NAME TEST_SHADER_FILE RESULT_VARIABLE)
++    execute_process(
++        COMMAND "${VULKAN_GLSLC_EXECUTABLE}" -o - -fshader-stage=compute --target-env=vulkan1.3 "${TEST_SHADER_FILE}"
++        OUTPUT_VARIABLE _glslc_out
++        ERROR_VARIABLE _glslc_err
++    )
++    if (_glslc_err MATCHES ".*extension not supported: ${EXTENSION_NAME}.*")
++        message(STATUS "rnllama-vulkan: ${EXTENSION_NAME} not supported by glslc")
++        set(${RESULT_VARIABLE} OFF PARENT_SCOPE)
++    else()
++        message(STATUS "rnllama-vulkan: ${EXTENSION_NAME} supported by glslc")
++        set(${RESULT_VARIABLE} ON PARENT_SCOPE)
++        list(APPEND _ggml_vk_shader_defs "${RESULT_VARIABLE}")
++        set(_ggml_vk_shader_defs "${_ggml_vk_shader_defs}" PARENT_SCOPE)
++        list(APPEND VULKAN_SHADER_GEN_CMAKE_ARGS "-D${RESULT_VARIABLE}=ON")
++        set(VULKAN_SHADER_GEN_CMAKE_ARGS "${VULKAN_SHADER_GEN_CMAKE_ARGS}" PARENT_SCOPE)
++    endif()
++endfunction()
++
++rnllama_test_vulkan_shader_ext(
++    "GL_KHR_cooperative_matrix"
++    "${GGML_VULKAN_DIR}/vulkan-shaders/feature-tests/coopmat.comp"
++    "GGML_VULKAN_COOPMAT_GLSLC_SUPPORT"
++)
++rnllama_test_vulkan_shader_ext(
++    "GL_NV_cooperative_matrix2"
++    "${GGML_VULKAN_DIR}/vulkan-shaders/feature-tests/coopmat2.comp"
++    "GGML_VULKAN_COOPMAT2_GLSLC_SUPPORT"
++)
++rnllama_test_vulkan_shader_ext(
++    "GL_NV_cooperative_matrix_decode_vector"
++    "${GGML_VULKAN_DIR}/vulkan-shaders/feature-tests/coopmat2_decode_vector.comp"
++    "GGML_VULKAN_COOPMAT2_DECODE_VECTOR_GLSLC_SUPPORT"
++)
++rnllama_test_vulkan_shader_ext(
++    "GL_EXT_integer_dot_product"
++    "${GGML_VULKAN_DIR}/vulkan-shaders/feature-tests/integer_dot.comp"
++    "GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT"
++)
++rnllama_test_vulkan_shader_ext(
++    "GL_EXT_bfloat16"
++    "${GGML_VULKAN_DIR}/vulkan-shaders/feature-tests/bfloat16.comp"
++    "GGML_VULKAN_BFLOAT16_GLSLC_SUPPORT"
++)
++rnllama_test_vulkan_shader_ext(
++    "GL_EXT_float_e2m1"
++    "${GGML_VULKAN_DIR}/vulkan-shaders/feature-tests/float_e2m1.comp"
++    "GGML_VULKAN_FLOAT_E2M1_GLSLC_SUPPORT"
++)
++rnllama_test_vulkan_shader_ext(
++    "GL_EXT_float_e4m3"
++    "${GGML_VULKAN_DIR}/vulkan-shaders/feature-tests/float_e4m3.comp"
++    "GGML_VULKAN_FLOAT_E4M3_GLSLC_SUPPORT"
++)
++
++set(_ggml_vk_host_out_dir "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders-gen-out")
++set(_ggml_vk_tools_dir "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders-gen-bin")
++file(MAKE_DIRECTORY "${_ggml_vk_host_out_dir}" "${_ggml_vk_tools_dir}")
++
++set(_saved_runtime_out_dir "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
++set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${_ggml_vk_host_out_dir}")
++configure_file(
++    "${GGML_VULKAN_DIR}/cmake/host-toolchain.cmake.in"
++    "${CMAKE_CURRENT_BINARY_DIR}/vulkan-host-toolchain.cmake"
++    @ONLY
++)
++set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${_saved_runtime_out_dir}")
++
++include(ExternalProject)
++ExternalProject_Add(
++    vulkan-shaders-gen
++    SOURCE_DIR "${GGML_VULKAN_DIR}/vulkan-shaders"
++    CMAKE_ARGS
++        -DCMAKE_TOOLCHAIN_FILE=${CMAKE_CURRENT_BINARY_DIR}/vulkan-host-toolchain.cmake
++        -DCMAKE_INSTALL_PREFIX=${_ggml_vk_tools_dir}
++        -DCMAKE_INSTALL_BINDIR=.
++        -DCMAKE_BUILD_TYPE=Release
++        ${VULKAN_SHADER_GEN_CMAKE_ARGS}
++    BUILD_COMMAND ${CMAKE_COMMAND} --build . --config Release
++    BUILD_ALWAYS TRUE
++    INSTALL_COMMAND ${CMAKE_COMMAND} -E env --unset=DESTDIR
++                    ${CMAKE_COMMAND} --install . --config Release
++)
++
++set(_ggml_vk_host_suffix "")
++if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
++    set(_ggml_vk_host_suffix ".exe")
++endif()
++set(_ggml_vk_genshaders_cmd "${_ggml_vk_tools_dir}/vulkan-shaders-gen${_ggml_vk_host_suffix}")
++
++set(_ggml_vk_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/vulkan-gen")
++set(_ggml_vk_output_dir "${_ggml_vk_gen_dir}/vulkan-shaders.spv")
++file(MAKE_DIRECTORY "${_ggml_vk_gen_dir}" "${_ggml_vk_output_dir}")
++
++set(_ggml_vk_header "${_ggml_vk_gen_dir}/ggml-vulkan-shaders.hpp")
++set(_ggml_vk_input_dir "${GGML_VULKAN_DIR}/vulkan-shaders")
++set(_ggml_vk_generated_shader_files "${_ggml_vk_header}")
++
++file(GLOB _ggml_vk_shader_files CONFIGURE_DEPENDS "${_ggml_vk_input_dir}/*.comp")
++file(GLOB _ggml_vk_shaders_gen_sources CONFIGURE_DEPENDS
++    "${_ggml_vk_input_dir}/*.cpp"
++    "${_ggml_vk_input_dir}/*.h"
++)
++
++add_custom_command(
++    OUTPUT "${_ggml_vk_header}"
++    COMMAND "${_ggml_vk_genshaders_cmd}"
++        --output-dir "${_ggml_vk_output_dir}"
++        --target-hpp "${_ggml_vk_header}"
++    DEPENDS ${_ggml_vk_shaders_gen_sources}
++            vulkan-shaders-gen
++    COMMENT "Generate Vulkan shaders header"
++)
++
++foreach(file_full ${_ggml_vk_shader_files})
++    get_filename_component(file "${file_full}" NAME)
++    set(_ggml_vk_target_cpp "${_ggml_vk_gen_dir}/${file}.cpp")
++    add_custom_command(
++        OUTPUT "${_ggml_vk_target_cpp}"
++        DEPFILE "${_ggml_vk_target_cpp}.d"
++        COMMAND "${_ggml_vk_genshaders_cmd}"
++            --glslc "${VULKAN_GLSLC_EXECUTABLE}"
++            --source "${file_full}"
++            --output-dir "${_ggml_vk_output_dir}"
++            --target-hpp "${_ggml_vk_header}"
++            --target-cpp "${_ggml_vk_target_cpp}"
++        DEPENDS "${file_full}"
++                ${_ggml_vk_shaders_gen_sources}
++                vulkan-shaders-gen
++        COMMENT "Generate Vulkan shader ${file}"
++    )
++    list(APPEND _ggml_vk_generated_shader_files "${_ggml_vk_target_cpp}")
++endforeach()
++
++add_library(ggml_vulkan_static STATIC
++    "${GGML_VULKAN_DIR}/ggml-vulkan.cpp"
++    "${GGML_VULKAN_DIR}/ggml-vulkan-buffers.cpp"
++    "${GGML_VULKAN_DIR}/ggml-vulkan-comm.cpp"
++    "${GGML_VULKAN_DIR}/ggml-vulkan-debug.cpp"
++    ${_ggml_vk_generated_shader_files}
++)
++
++add_dependencies(ggml_vulkan_static vulkan-shaders-gen)
++
++set_target_properties(ggml_vulkan_static PROPERTIES
++    POSITION_INDEPENDENT_CODE ON
++    CXX_VISIBILITY_PRESET hidden
++    VISIBILITY_INLINES_HIDDEN ON
++)
++
++target_include_directories(ggml_vulkan_static BEFORE PRIVATE
++    "${RNLLAMA_VULKAN_HEADERS_DIR}"
++)
++target_include_directories(ggml_vulkan_static PRIVATE
++    ${RNLLAMA_INCLUDE_DIRS}
++    "${GGML_VULKAN_DIR}"
++    "${_ggml_vk_gen_dir}"
++)
++target_compile_definitions(ggml_vulkan_static PRIVATE
++    ${_ggml_vk_shader_defs}
++    GGML_VULKAN
++    GGML_BACKEND_SHARED
++)
++target_compile_options(ggml_vulkan_static PRIVATE
++    -O3
++    -DNDEBUG
++    -fexceptions
++    -frtti
++    -ffunction-sections
++    -fdata-sections
++)
++target_link_libraries(ggml_vulkan_static PRIVATE ${RNLLAMA_VULKAN_LIB})
 diff --git a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
-index da47b6c..974f9bf 100644
+index da47b6c..380efe8 100644
 --- a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
 +++ b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
 @@ -33,8 +33,8 @@ public class RNLlama {
@@ -13,6 +360,110 @@ index da47b6c..974f9bf 100644
    private static final Pattern SNAPDRAGON_8_SERIES_NAME_PATTERN =
      Pattern.compile("SNAPDRAGON\\s*8");
    private static final Pattern HEXAGON_CODENAME_PATTERN =
+@@ -187,9 +187,10 @@ public class RNLlama {
+     }
+ 
+     String cpuFeatures = getCpuFeatures();
+-    boolean hasFp16 = cpuFeatures.contains("fp16") || cpuFeatures.contains("fphp");
++    boolean hasFp16 = cpuFeatures.contains("fp16") || cpuFeatures.contains("fphp") || cpuFeatures.contains("asimdhp");
+     boolean hasDotProd = cpuFeatures.contains("dotprod") || cpuFeatures.contains("asimddp");
+     boolean hasI8mm = cpuFeatures.contains("i8mm");
++    boolean hasSve2 = cpuFeatures.contains("sve2");
+ 
+     boolean hasAdreno = hasAdrenoGpuHint();
+     boolean hasHexagon = isHexagonSupported();
+@@ -205,6 +206,13 @@ public class RNLlama {
+           }
+         }
+ 
++        if (!jniLoaded && hasDotProd && hasI8mm && hasFp16 && hasSve2) {
++          if (tryLoadLibrary("rnllama_jni_v9_vulkan")) {
++            jniLoaded = true;
++            loadedLib = "rnllama_jni_v9_vulkan";
++          }
++        }
++
+         if (!jniLoaded && hasDotProd && hasI8mm) {
+           if (tryLoadLibrary("rnllama_jni_v8_2_dotprod_i8mm")) {
+             jniLoaded = true;
+diff --git a/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt b/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
+index 0e8ace5..028db82 100644
+--- a/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
++++ b/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
+@@ -6,6 +6,23 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/rnllama-build-options.cmake)
+ 
+ option(HEXAGON_SDK_ROOT "Hexagon SDK root directory" OFF)
+ option(HEXAGON_TOOLS_ROOT "Hexagon SDK toolchain directory" OFF)
++option(GGML_VULKAN "Enable Vulkan GPU backend" OFF)
++option(GGML_CPU_KLEIDIAI "Enable KleidiAI ARM CPU kernels" OFF)
++
++include(CheckCXXCompilerFlag)
++set(RNLLAMA_ARMV9_FLAGS "-march=armv9-a+i8mm+dotprod+fp16")
++if (ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a")
++    check_cxx_compiler_flag("-mcpu=cortex-a725" RNLLAMA_HAS_MCPU_CORTEX_A725)
++    if (RNLLAMA_HAS_MCPU_CORTEX_A725)
++        set(RNLLAMA_ARMV9_FLAGS "-march=armv9-a+i8mm+dotprod+fp16;-mcpu=cortex-a725")
++    endif()
++    if (GGML_VULKAN)
++        include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/rnllama-vulkan.cmake)
++    endif()
++    if (GGML_CPU_KLEIDIAI)
++        include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/rnllama-kleidiai.cmake)
++    endif()
++endif()
+ 
+ find_package(Python3 REQUIRED)
+ set(CMAKE_CXX_STANDARD 17)
+@@ -41,6 +58,18 @@ function(build_rnllama_library target_name arch cpu_flags)
+         set(ENABLE_HEXAGON ON)
+     endif ()
+ 
++    set(ENABLE_VULKAN OFF)
++    if (GGML_VULKAN AND ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a" AND
++        (${target_name} MATCHES ".*_vulkan$" OR ${target_name} STREQUAL "rnllama_v8_2_dotprod_i8mm"))
++        set(ENABLE_VULKAN ON)
++    endif ()
++
++    set(ENABLE_KLEIDIAI OFF)
++    if (GGML_CPU_KLEIDIAI AND ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a" AND
++        (${target_name} MATCHES ".*_vulkan$" OR ${target_name} STREQUAL "rnllama_v8_2_dotprod_i8mm"))
++        set(ENABLE_KLEIDIAI ON)
++    endif ()
++
+     if (NOT ${arch} STREQUAL "generic")
+         set(SOURCE_FILES_ARCH
+             ${RNLLAMA_GGML_CPU_ARCH_DIR}/${arch}/quants.c
+@@ -211,6 +240,22 @@ function(build_rnllama_library target_name arch cpu_flags)
+         )
+     endif ()
+ 
++    if (ENABLE_VULKAN AND TARGET ggml_vulkan_static)
++        target_link_libraries(${target_name} PRIVATE ggml_vulkan_static ${RNLLAMA_VULKAN_LIB})
++        target_compile_options(${target_name} PRIVATE -DGGML_USE_VULKAN)
++        message(STATUS "Vulkan backend enabled for ${target_name}")
++    endif ()
++
++    if (ENABLE_KLEIDIAI AND TARGET kleidiai)
++        target_sources(${target_name} PRIVATE
++            ${RNLLAMA_LLAMA_CPP_DIR}/ggml/src/ggml-cpu/kleidiai/kleidiai.cpp
++            ${RNLLAMA_LLAMA_CPP_DIR}/ggml/src/ggml-cpu/kleidiai/kernels.cpp
++        )
++        target_link_libraries(${target_name} PRIVATE kleidiai)
++        target_compile_options(${target_name} PRIVATE -DGGML_USE_CPU_KLEIDIAI)
++        message(STATUS "KleidiAI CPU kernels enabled for ${target_name}")
++    endif ()
++
+     # Optimize for size and performance
+     target_compile_options(${target_name} PRIVATE -O3 -DNDEBUG)
+     target_compile_options(${target_name} PRIVATE -ffunction-sections -fdata-sections)
+@@ -234,6 +279,7 @@ if (ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a")
+     build_rnllama_library("rnllama_v8_2_i8mm" "arm" "-march=armv8.2-a+i8mm")
+     build_rnllama_library("rnllama_v8_2_dotprod_i8mm" "arm" "-march=armv8.2-a+dotprod+i8mm")
+     build_rnllama_library("rnllama_v8_2_dotprod_i8mm_hexagon_opencl" "arm" "-march=armv8.2-a+dotprod+i8mm")
++    build_rnllama_library("rnllama_v9_vulkan" "arm" "${RNLLAMA_ARMV9_FLAGS}")
+ 
+ elseif (ANDROID_ABI AND ANDROID_ABI STREQUAL "x86_64")
+     # x86_64 target
 diff --git a/node_modules/llama.rn/cpp/jsi/JSICompletion.h b/node_modules/llama.rn/cpp/jsi/JSICompletion.h
 index 635965a..ef07cc8 100644
 --- a/node_modules/llama.rn/cpp/jsi/JSICompletion.h

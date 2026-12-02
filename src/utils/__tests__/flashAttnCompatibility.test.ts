@@ -75,6 +75,10 @@ describe('flashAttnCompatibility', () => {
         expect(await inferBackendType(['blahblah'])).toBe('opencl');
       });
 
+      it('should return vulkan when devices array contains Vulkan', async () => {
+        expect(await inferBackendType(['Vulkan0'])).toBe('vulkan');
+      });
+
       it('should return hexagon when devices array starts with HTP', async () => {
         expect(await inferBackendType(['HTP'])).toBe('hexagon');
         expect(await inferBackendType(['HTP:0'])).toBe('hexagon');

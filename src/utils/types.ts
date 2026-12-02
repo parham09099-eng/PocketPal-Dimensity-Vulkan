@@ -884,6 +884,7 @@ export type DeviceInfo = {
     hasMali: boolean;
     hasPowerVR: boolean;
     supportsOpenCL: boolean; // Note: On Android, this only checks for Adreno GPU. Full OpenCL support also requires i8mm and dotprod CPU features.
+    supportsVulkan?: boolean;
     gpuType: string;
   };
 };

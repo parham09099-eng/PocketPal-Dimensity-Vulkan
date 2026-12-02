@@ -128,7 +128,14 @@ export async function getDeviceOptions(): Promise<DeviceOption[]> {
   // Android: Build options based on available devices
   const devices = await getAvailableDevices();
   const hexagonDevice = selectHexagonDevice(devices);
-  const gpuDev = devices.find(d => d.type === 'gpu');
+  // ggml-vulkan reports mobile integrated GPUs (e.g. ARM Mali, Adreno) as 'igpu'.
+  // Prefer Vulkan if both Vulkan and OpenCL are registered.
+  const gpuDev =
+    devices.find(
+      d =>
+        (d.type === 'gpu' || d.type === 'igpu') &&
+        d.backend?.toLowerCase() === 'vulkan',
+    ) ?? devices.find(d => d.type === 'gpu' || d.type === 'igpu');
 
   // Option 1: CPU (always available, recommended for reliability)
   // CPU supports all flash attention types
@@ -144,21 +151,38 @@ export async function getDeviceOptions(): Promise<DeviceOption[]> {
     platform: 'android',
   });
 
-  // Option 2: GPU/OpenCL (if available)
+  // Option 2: GPU (Vulkan or OpenCL, if available)
   if (gpuDev) {
-    // According to FLASH_ATTN.md Matrix 1: OpenCL only supports 'off' flash attention
-    options.push({
-      id: 'gpu',
-      label: `GPU (OpenCL)`,
-      description: 'OpenCL GPU acceleration (Only for Q4_0/Q6_K models)',
-      devices: [gpuDev.deviceName!],
-      n_gpu_layers: 99,
-      default_flash_attn_type: 'off', // Required for OpenCL
-      valid_flash_attn_types: ['off'], // OpenCL only supports 'off'
-      tag: 'Fastest',
-      platform: 'android',
-      deviceInfo: gpuDev,
-    });
+    const isVulkan = gpuDev.backend?.toLowerCase() === 'vulkan';
+    if (isVulkan) {
+      options.push({
+        id: 'gpu',
+        label: 'GPU (Vulkan)',
+        description:
+          'Vulkan GPU acceleration (Mali / Adreno, all quantizations)',
+        devices: [gpuDev.deviceName!],
+        n_gpu_layers: 99,
+        default_flash_attn_type: 'auto',
+        valid_flash_attn_types: ['auto', 'on', 'off'],
+        tag: 'Fastest',
+        platform: 'android',
+        deviceInfo: gpuDev,
+      });
+    } else {
+      // According to FLASH_ATTN.md Matrix 1: OpenCL only supports 'off' flash attention
+      options.push({
+        id: 'gpu',
+        label: `GPU (OpenCL)`,
+        description: 'OpenCL GPU acceleration (Only for Q4_0/Q6_K models)',
+        devices: [gpuDev.deviceName!],
+        n_gpu_layers: 99,
+        default_flash_attn_type: 'off', // Required for OpenCL
+        valid_flash_attn_types: ['off'], // OpenCL only supports 'off'
+        tag: 'Fastest',
+        platform: 'android',
+        deviceInfo: gpuDev,
+      });
+    }
   }
 
   // Option 3: Hexagon (if available)
@@ -243,8 +267,15 @@ export function validateModelQuantizationForDevice(
     return {valid: true};
   }
 
-  // Android: Check OpenCL compatibility
+  // Android: Check OpenCL compatibility (Vulkan supports all quantizations)
   if (Platform.OS === 'android') {
+    const isVulkan =
+      deviceOption.deviceInfo?.backend?.toLowerCase() === 'vulkan' ||
+      deviceOption.label.toLowerCase().includes('vulkan');
+    if (isVulkan) {
+      return {valid: true};
+    }
+
     // If using GPU (OpenCL) or Auto (which may use OpenCL)
     const mayUseOpenCL =
       deviceOption.id === 'gpu' ||
@@ -310,11 +341,11 @@ export async function isHexagonAvailable(): Promise<boolean> {
 }
 
 /**
- * Check if GPU (OpenCL) is available on this device
+ * Check if GPU (Vulkan or OpenCL) is available on this device
  */
 export async function isGpuAvailable(): Promise<boolean> {
   const devices = await getAvailableDevices();
-  return devices.some(d => d.type === 'gpu');
+  return devices.some(d => d.type === 'gpu' || d.type === 'igpu');
 }
 
 /**

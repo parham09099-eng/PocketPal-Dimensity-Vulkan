@@ -13,12 +13,16 @@ export interface GpuCapabilities {
   reason?:
     | 'ios_version'
     | 'no_adreno'
+    | 'no_gpu'
     | 'missing_cpu_features'
     | 'simulator'
     | 'unknown';
   /** Detailed information about missing requirements */
   details?: {
     hasAdreno?: boolean;
+    hasMali?: boolean;
+    hasPowerVR?: boolean;
+    supportsVulkan?: boolean;
     hasI8mm?: boolean;
     hasDotProd?: boolean;
     iosVersion?: number;
@@ -52,7 +56,8 @@ export interface CpuInfo {
  *
  * Requirements:
  * - iOS: Requires iOS 18 or higher for Metal acceleration
- * - Android: Requires Adreno GPU + i8mm CPU feature + dotprod CPU feature for OpenCL
+ * - Android: Supports Vulkan GPU acceleration (Mali, Adreno, PowerVR, etc.)
+ *   or OpenCL (Adreno GPU + i8mm + dotprod CPU features)
  *
  * @returns Promise<GpuCapabilities> GPU support status and details
  */
@@ -82,7 +87,7 @@ export async function checkGpuSupport(): Promise<GpuCapabilities> {
       },
     };
   } else if (Platform.OS === 'android') {
-    // Android requires Adreno GPU + i8mm + dotprod CPU features for OpenCL
+    // Android supports Vulkan on Mali, Adreno, PowerVR, etc., as well as OpenCL on Adreno
     try {
       const [gpuInfo, cpuInfo] = await Promise.all([
         NativeHardwareInfo.getGPUInfo(),
@@ -90,28 +95,28 @@ export async function checkGpuSupport(): Promise<GpuCapabilities> {
       ]);
 
       const hasAdreno = gpuInfo.hasAdreno ?? false;
+      const hasMali = gpuInfo.hasMali ?? false;
+      const hasPowerVR = gpuInfo.hasPowerVR ?? false;
+      const supportsVulkan =
+        gpuInfo.supportsVulkan ?? (hasMali || hasAdreno || hasPowerVR);
       const hasI8mm = cpuInfo.hasI8mm ?? false;
       const hasDotProd = cpuInfo.hasDotProd ?? false;
 
-      // All three conditions must be met for OpenCL support
-      const isSupported = hasAdreno && hasI8mm && hasDotProd;
+      const supportsOpenCL = hasAdreno && hasI8mm && hasDotProd;
+      const isSupported = supportsVulkan || supportsOpenCL;
 
-      let reason: GpuCapabilities['reason'];
-      if (!isSupported) {
-        if (!hasAdreno) {
-          reason = 'no_adreno';
-        } else if (!hasI8mm || !hasDotProd) {
-          reason = 'missing_cpu_features';
-        } else {
-          reason = 'unknown';
-        }
-      }
+      const reason: GpuCapabilities['reason'] = isSupported
+        ? undefined
+        : 'no_gpu';
 
       return {
         isSupported,
         reason,
         details: {
           hasAdreno,
+          hasMali,
+          hasPowerVR,
+          supportsVulkan,
           hasI8mm,
           hasDotProd,
         },

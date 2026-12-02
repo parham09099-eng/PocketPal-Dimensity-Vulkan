@@ -120,4 +120,23 @@ describe('Hexagon device selection', () => {
       valid_flash_attn_types: ['off'],
     });
   });
+
+  it('unlocks Vulkan GPU option for Mali integrated GPUs (igpu)', async () => {
+    discover.mockResolvedValue([
+      {
+        deviceName: 'Vulkan0',
+        type: 'igpu',
+        backend: 'Vulkan',
+        maxMemorySize: 8 * 1024 * 1024 * 1024,
+      },
+    ]);
+    const gpuOption = (await getDeviceOptions()).find(o => o.id === 'gpu');
+    expect(gpuOption).toMatchObject({
+      label: 'GPU (Vulkan)',
+      devices: ['Vulkan0'],
+      n_gpu_layers: 99,
+      default_flash_attn_type: 'auto',
+      valid_flash_attn_types: ['auto', 'on', 'off'],
+    });
+  });
 });

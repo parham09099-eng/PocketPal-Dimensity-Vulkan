@@ -72,6 +72,7 @@ export const DeviceInfoCard = ({onDeviceInfo, testId}: Props) => {
           hasMali: boolean;
           hasPowerVR: boolean;
           supportsOpenCL: boolean;
+          supportsVulkan?: boolean;
           gpuType: string;
         }
       | undefined,
@@ -335,9 +336,11 @@ export const DeviceInfoCard = ({onDeviceInfo, testId}: Props) => {
                   <Text variant="bodySmall" style={styles.deviceInfoValue}>
                     {Platform.OS === 'ios'
                       ? l10n.benchmark.deviceInfoCard.instructions.yes
-                      : deviceInfo.gpuDetails.supportsOpenCL
-                        ? l10n.benchmark.deviceInfoCard.instructions.yes
-                        : l10n.benchmark.deviceInfoCard.instructions.no}
+                      : deviceInfo.gpuDetails.supportsVulkan
+                        ? `${deviceInfo.gpuDetails.supportsOpenCL ? 'OpenCL + Vulkan' : 'Vulkan'}`
+                        : deviceInfo.gpuDetails.supportsOpenCL
+                          ? l10n.benchmark.deviceInfoCard.instructions.yes
+                          : l10n.benchmark.deviceInfoCard.instructions.no}
                   </Text>
                 </View>
               </View>

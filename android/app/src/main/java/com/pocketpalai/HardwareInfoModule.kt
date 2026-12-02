@@ -14,6 +14,7 @@ import javax.microedition.khronos.egl.EGLContext
 import javax.microedition.khronos.egl.EGLDisplay
 import android.app.ActivityManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import java.net.Inet4Address
@@ -127,6 +128,17 @@ class HardwareInfoModule(reactContext: ReactApplicationContext) :
       // This is a requirement from llama.rn builds
       // The actual check is done in JavaScript by combining GPU info with CPU info
       gpuInfo.putBoolean("supportsOpenCL", hasAdreno) // Partial check - CPU features checked separately
+
+      // Check Vulkan hardware support (available on API 24+ for Mali, Adreno, PowerVR, etc.)
+      val pm = reactApplicationContext.packageManager
+      val hasVulkanFeature = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION) ||
+          pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL)
+      } else {
+        false
+      }
+      val supportsVulkan = hasVulkanFeature || hasMali || hasAdreno || hasPowerVR
+      gpuInfo.putBoolean("supportsVulkan", supportsVulkan)
 
       // Determine GPU type string
       val gpuType = when {

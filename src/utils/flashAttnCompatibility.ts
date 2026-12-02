@@ -8,7 +8,13 @@ import {CacheType} from './types';
 import {getAvailableDevices} from './deviceSelection';
 
 export type FlashAttnType = 'auto' | 'on' | 'off';
-export type BackendType = 'metal' | 'opencl' | 'hexagon' | 'cpu' | 'blas';
+export type BackendType =
+  | 'metal'
+  | 'opencl'
+  | 'vulkan'
+  | 'hexagon'
+  | 'cpu'
+  | 'blas';
 
 /**
  * Determines the backend type based ONLY on the devices array
@@ -37,8 +43,13 @@ export async function inferBackendType(
       return 'hexagon';
     }
 
-    // Any other device on Android is assumed to be GPU (OpenCL/Vulkan)
-    // (e.g., "Adreno 730", "Mali-G78", etc.)
+    // Vulkan GPU on Android (e.g. "Vulkan0", "Mali-G720 (Vulkan)", etc.)
+    if (Platform.OS === 'android' && deviceLower.includes('vulkan')) {
+      return 'vulkan';
+    }
+
+    // Any other device on Android is assumed to be GPU (OpenCL)
+    // (e.g., "Adreno 730", "GPU", etc.)
     if (Platform.OS === 'android') {
       return 'opencl';
     }
@@ -56,10 +67,15 @@ export async function inferBackendType(
   // Android: Check what's actually available
   // Auto mode will use GPU if available, otherwise CPU
   const availableDevices = await getAvailableDevices();
-  const hasGpu = availableDevices.some(d => d.type === 'gpu');
+  const gpuDev =
+    availableDevices.find(
+      d =>
+        (d.type === 'gpu' || d.type === 'igpu') &&
+        d.backend?.toLowerCase() === 'vulkan',
+    ) ?? availableDevices.find(d => d.type === 'gpu' || d.type === 'igpu');
 
-  if (hasGpu) {
-    return 'opencl'; // Auto mode uses OpenCL when GPU is available
+  if (gpuDev) {
+    return gpuDev.backend?.toLowerCase() === 'vulkan' ? 'vulkan' : 'opencl';
   }
 
   return 'cpu'; // Fallback to CPU when no GPU

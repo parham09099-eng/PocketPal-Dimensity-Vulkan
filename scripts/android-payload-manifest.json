@@ -23,7 +23,9 @@
         "librnllama_v8_2_dotprod_i8mm.so",
         "librnllama_jni_v8_2_dotprod_i8mm.so",
         "librnllama_v8_2_dotprod_i8mm_hexagon_opencl.so",
-        "librnllama_jni_v8_2_dotprod_i8mm_hexagon_opencl.so"
+        "librnllama_jni_v8_2_dotprod_i8mm_hexagon_opencl.so",
+        "librnllama_v9_vulkan.so",
+        "librnllama_jni_v9_vulkan.so"
       ],
       "requiredAssets": [
         "assets/ggml-hexagon/libggml-htp-v73.so",
@@ -131,6 +133,29 @@
         },
         {
           "lib": "librnllama_jni_v8_2_dotprod_i8mm_hexagon_opencl.so",
+          "kind": "patch-marker",
+          "mustExport": [
+            "rnllama_jsi_patch_ownership_v3"
+          ],
+          "why": "The llama.rn patch in patches/ is not in this library: patch-package must apply it at install and llama.rn must be built from source (ORG_GRADLE_PROJECT_rnllamaBuildFromSource=true)."
+        },
+        {
+          "lib": "librnllama_v9_vulkan.so",
+          "kind": "backend",
+          "mustExport": [
+            "ggml_backend_vk_reg"
+          ]
+        },
+        {
+          "lib": "librnllama_v9_vulkan.so",
+          "kind": "patch-marker",
+          "mustExport": [
+            "rnllama_patch_abort_v3"
+          ],
+          "why": "The llama.rn patch in patches/ is not in this library: patch-package must apply it at install and llama.rn must be built from source (ORG_GRADLE_PROJECT_rnllamaBuildFromSource=true)."
+        },
+        {
+          "lib": "librnllama_jni_v9_vulkan.so",
           "kind": "patch-marker",
           "mustExport": [
             "rnllama_jsi_patch_ownership_v3"
