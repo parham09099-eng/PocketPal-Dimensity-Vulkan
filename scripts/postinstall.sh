@@ -52,8 +52,8 @@ static inline void ggml_vk_get_physical_device_features2(VkPhysicalDevice dev, V
     }
 }
 `;
+      src = src.replace(/(?<!\.)\bvkGetPhysicalDeviceFeatures2\(/g, "ggml_vk_get_physical_device_features2(");
       src = src.replace("#include \"ggml-vulkan-common.h\"", "#include \"ggml-vulkan-common.h\"\n" + helper);
-      src = src.replace(/vkGetPhysicalDeviceFeatures2\(/g, "ggml_vk_get_physical_device_features2(");
       fs.writeFileSync(p, src, "utf8");
     ' "$GGML_VK_CPP"
     echo "Patched ggml-vulkan.cpp for Android API 24 dynamic vkGetPhysicalDeviceFeatures2 dispatch."
